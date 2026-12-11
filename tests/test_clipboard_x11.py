@@ -35,7 +35,7 @@ class _RecordingChord(PasteChord):
     def __init__(self) -> None:
         self.terminal_flags: list[bool] = []
 
-    def send(self, terminal: bool = False) -> None:
+    def send(self, terminal: bool = False, vscode: bool = False) -> None:
         self.terminal_flags.append(terminal)
 
 

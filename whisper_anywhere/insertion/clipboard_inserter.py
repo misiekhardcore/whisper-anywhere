@@ -5,10 +5,10 @@ from time import sleep
 from .base import TextInserter
 from .chord import ChordError, PasteChord
 from .clipboard import Clipboard, ClipboardError
-from .focused_window import FocusedWindowQuery
+from .focused_window import FocusedWindowQuery, WindowKind
 
 # How long the paste chord gets to land before the clipboard is touched again.
-_SETTLE_DELAY_SECONDS = 0.2
+_SETTLE_DELAY_SECONDS = 1.0
 
 
 class ClipboardInserter(TextInserter):
@@ -42,7 +42,11 @@ class ClipboardInserter(TextInserter):
             print(f"Clipboard insertion failed: {exc}", file=sys.stderr)
             return False
         try:
-            self._chord.send(terminal=self._focused_window.is_terminal())
+            kind = self._focused_window.kind()
+            self._chord.send(
+                terminal=kind is not WindowKind.OTHER,
+                vscode=kind is WindowKind.VSCODE,
+            )
         except ChordError as exc:
             print(
                 f"Paste chord failed: {exc} — transcript left on the clipboard",

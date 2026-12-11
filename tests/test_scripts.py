@@ -361,9 +361,51 @@ class TestInstallUninstall:
 
         packages: str = (fake_home / "apt.log").read_text()
         assert "xclip" in packages
+        assert "x11-utils" in packages
         assert "wl-clipboard" not in packages
         assert "Insertion: transcript written to the clipboard" in result.stdout
-        assert "xclip backend" in result.stdout
+        assert "xclip fallback" in result.stdout
+
+    def test_install_creates_the_vscode_terminal_paste_binding(
+        self, fake_home: Path
+    ) -> None:
+        user_dir: Path = fake_home / ".config" / "Code" / "User"
+        user_dir.mkdir(parents=True)
+
+        result: subprocess.CompletedProcess = _run(REPO_DIR / "install.sh", fake_home)
+        assert result.returncode == 0, f"install.sh failed:\n{result.stderr}"
+
+        keybindings: Path = user_dir / "keybindings.json"
+        assert keybindings.exists(), "VS Code keybinding not created"
+        assert keybindings.read_text() == (
+            "[\n"
+            "  {\n"
+            '    "key": "ctrl+alt+v",\n'
+            '    "command": "workbench.action.terminal.paste"\n'
+            "  }\n"
+            "]\n"
+        )
+        assert "VS Code Ctrl+Alt+V binding created" in result.stdout
+
+    def test_install_leaves_existing_vscode_keybindings_untouched(
+        self, fake_home: Path
+    ) -> None:
+        user_dir: Path = fake_home / ".config" / "Code" / "User"
+        user_dir.mkdir(parents=True)
+        keybindings: Path = user_dir / "keybindings.json"
+        original: str = (
+            "[\n"
+            '  { "key": "ctrl+shift+p", '
+            '"command": "workbench.action.showCommands" }\n'
+            "]\n"
+        )
+        keybindings.write_text(original)
+
+        result: subprocess.CompletedProcess = _run(REPO_DIR / "install.sh", fake_home)
+        assert result.returncode == 0, f"install.sh failed:\n{result.stderr}"
+        assert keybindings.read_text() == original
+        assert "add this entry manually" in result.stdout
+        assert '"key": "ctrl+alt+v"' in result.stdout
 
     def test_install_does_not_add_xclip_on_wayland(self, fake_home: Path) -> None:
         result: subprocess.CompletedProcess = _run(

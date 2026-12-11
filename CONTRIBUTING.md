@@ -21,7 +21,9 @@ skipped. Every development target provisions the same venv on first use, so
 `make test` also works from a fresh checkout.
 
 System dependencies come from apt (`python3-evdev`, `pulseaudio-utils`, `ydotool`,
-and `wl-clipboard` on Wayland); `install.sh` installs them and sets up the systemd
+`xclip` and `x11-utils` on X11, `wl-clipboard` on Wayland, and
+`python3-gi`/`gir1.2-gtk-3.0` for the tray and the X11 clipboard owner); `install.sh`
+installs them and sets up the systemd
 service for running the daemon, which development does not need.
 
 ## Development commands
@@ -54,3 +56,6 @@ make dev ARGS="--hotkey KEY_F12"
 ```
 
 Hold the hotkey, speak, release, verify text appears in the focused window.
+
+The daemon reads evdev without grabbing the keyboard, so a single-key hotkey also
+reaches the focused app; pick a key that app ignores (or use the default combo).

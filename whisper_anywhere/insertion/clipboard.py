@@ -1,10 +1,73 @@
+import atexit
+import select
 import subprocess
+import sys
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
+from pathlib import Path
 
 WL_CLIPBOARD_INSTALL = "install it: sudo apt install wl-clipboard"
 XCLIP_INSTALL = "install it: sudo apt install xclip"
 _READ_TIMEOUT_SECONDS = 2
+_OWNER_SCRIPT: Path = Path(__file__).with_name("clipboard_owner.py")
+_OWNER_READY_TIMEOUT_SECONDS = 3.0
+_owner: subprocess.Popen[bytes] | None = None
+
+
+def _write_via_gtk(text: str) -> bool:
+    """Own the CLIPBOARD through GTK so a probe for ``image/png`` is refused
+    instead of answered with our text. False when GTK is unavailable, leaving
+    the caller to fall back to xclip.
+    """
+    global _owner
+    _stop_owner()
+    try:
+        proc = subprocess.Popen(
+            [sys.executable, str(_OWNER_SCRIPT)],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+    except OSError:
+        return False
+    try:
+        if proc.stdin is None or proc.stdout is None:
+            raise OSError
+        proc.stdin.write(text.encode("utf-8"))
+        proc.stdin.close()
+        ready, _, _ = select.select([proc.stdout], [], [], _OWNER_READY_TIMEOUT_SECONDS)
+        line = proc.stdout.readline() if ready else b""
+        proc.stdout.close()
+    except OSError:
+        line = b""
+    if line.strip() != b"READY":
+        _terminate(proc)
+        return False
+    _owner = proc
+    return True
+
+
+def _stop_owner() -> None:
+    global _owner
+    proc, _owner = _owner, None
+    if proc is not None:
+        _terminate(proc)
+
+
+def _terminate(proc: subprocess.Popen[bytes]) -> None:
+    try:
+        proc.terminate()
+        proc.wait(timeout=1)
+    except (OSError, subprocess.TimeoutExpired):
+        try:
+            proc.kill()
+            proc.wait()
+        except OSError:
+            pass
+
+
+atexit.register(_stop_owner)
 
 
 class ClipboardError(Exception):
@@ -64,6 +127,8 @@ class X11Clipboard(Clipboard):
         return ClipboardContent(_read_detached(self._SELECTION + ["-o"]))
 
     def write(self, text: str) -> None:
+        if _write_via_gtk(text):
+            return
         try:
             result = subprocess.run(
                 self._SELECTION + ["-i"],

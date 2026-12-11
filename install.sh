@@ -72,6 +72,7 @@ SYSTEM_PACKAGES=(
     python3-evdev
     python3-pip
     python3-gi
+    gir1.2-gtk-3.0
     gir1.2-ayatanaappindicator3-0.1
     gir1.2-dbusmenu-glib-0.4
     ydotool
@@ -142,7 +143,7 @@ step_system_packages() {
     if [ -n "${WAYLAND_DISPLAY:-}" ]; then
         wanted+=(wl-clipboard)
     elif [ "${XDG_SESSION_TYPE:-}" = "x11" ]; then
-        wanted+=(xclip)
+        wanted+=(xclip x11-utils)
     else
         # The daemon uses the Wayland backend when the session type is unknown.
         wanted+=(wl-clipboard)
@@ -214,7 +215,12 @@ step_input_group() {
 
 step_ydotool_service() {
     echo ""
-    echo "==> Enabling ydotool systemd user service (paste chord injector)..."
+    echo "==> Enabling ydotool systemd user service (ydotool 1.x paste chord injector)..."
+    if ! command -v ydotoold >/dev/null 2>&1 \
+        && ! systemctl --user cat ydotool.service >/dev/null 2>&1; then
+        info "no ydotoold service found — ydotool 0.1.x works standalone via uinput"
+        return 0
+    fi
     systemctl --user enable --now ydotool.service 2>/dev/null || true
     if systemctl --user is-active ydotool.service &>/dev/null; then
         info "ydotool service is running"
@@ -417,6 +423,49 @@ EOF
     fi
 }
 
+# VS Code's Ctrl+Shift+V is focus-gated; add an unconditional Ctrl+Alt+V. An
+# existing keybindings.json is left alone (JSONC and user edits).
+write_vscode_keybinding() {
+    local dir="$1" file="$1/keybindings.json"
+    if [ -f "$file" ]; then
+        if grep -q 'ctrl+alt+v' "$file" && grep -q 'workbench.action.terminal.paste' "$file"; then
+            info "VS Code Ctrl+Alt+V binding already present at $file"
+        else
+            warn "VS Code keybindings exist at $file — add this entry manually:"
+            echo '    { "key": "ctrl+alt+v", "command": "workbench.action.terminal.paste" }'
+            warn "without it, dictation falls back to Ctrl+Shift+V (terminal pane must be focused)"
+        fi
+        return
+    fi
+    mkdir -p "$dir"
+    cat > "$file" << 'EOF'
+[
+  {
+    "key": "ctrl+alt+v",
+    "command": "workbench.action.terminal.paste"
+  }
+]
+EOF
+    info "VS Code Ctrl+Alt+V binding created at $file"
+}
+
+step_vscode_keybinding() {
+    echo ""
+    echo "==> Configuring the VS Code terminal paste binding..."
+    local dirs=("$HOME/.config/Code/User" "$HOME/.config/Code - Insiders/User")
+    local binaries=(code code-insiders)
+    local found=0 i
+    for i in "${!dirs[@]}"; do
+        if [ -d "${dirs[$i]}" ] || command -v "${binaries[$i]}" >/dev/null 2>&1; then
+            found=1
+            write_vscode_keybinding "${dirs[$i]}"
+        fi
+    done
+    if [ "$found" = "0" ]; then
+        info "VS Code not detected — skipping the Ctrl+Alt+V binding"
+    fi
+}
+
 summary() {
     local start_at_login="$1" hotkey="$HOTKEY"
     # The config is what the daemon reads, so it is what the summary must show.
@@ -442,12 +491,12 @@ summary() {
         echo "           (or set hotkey=KEY_F12 in $CONFIG_DIR/config)"
     fi
     echo ""
+    echo "  Insertion: transcript written to the clipboard, then one paste chord"
+    echo "    Ctrl+V; Ctrl+Shift+V in terminals; Ctrl+Alt+V in VS Code"
     if [ "${XDG_SESSION_TYPE:-}" = "x11" ] && [ -z "${WAYLAND_DISPLAY:-}" ]; then
-        echo "  Insertion: transcript written to the clipboard, one Ctrl+V paste chord"
-        echo "    (xclip backend, ydotool chord injector)"
+        echo "    (X11: GTK clipboard owner with xclip fallback, ydotool chord injector)"
     else
-        echo "  Insertion: transcript written to the clipboard, one Ctrl+V paste chord"
-        echo "    (wl-clipboard backend, ydotool chord injector)"
+        echo "    (Wayland: wl-clipboard, ydotool chord injector)"
     fi
     echo ""
     if [ "$start_at_login" = "1" ]; then
@@ -508,6 +557,7 @@ step_install_package
 step_verify_install
 step_model
 step_config
+step_vscode_keybinding
 start_at_login="$(resolve_autostart)"
 step_units
 step_autostart "$start_at_login"
