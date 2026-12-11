@@ -12,7 +12,7 @@ Offline, local voice dictation for Linux using SenseVoice (FunASR) by default, w
 2. Speak — audio is recorded via PulseAudio
 3. Release — the engine transcribes the hold (in 30 s segments for a long one) and
    the transcript is inserted once: written to the clipboard and pasted with a
-   single chord (Ctrl+V, or Ctrl+Shift+V in a terminal window)
+   single chord (Ctrl+V; Ctrl+Shift+V in a terminal window; Ctrl+Alt+V in VS Code)
 
 A dictation produces at most one transcript, and the daemon never revises text after
 it has been inserted. An empty hold, or a hold the engine hears as silence, produces
@@ -35,8 +35,11 @@ long a hold may be: recording continues until the hotkey is released.
   that session; without it dictation cannot insert and the daemon says so
 - **`xclip`** on X11, the clipboard backend for that session; without it dictation
   cannot insert and the daemon says so
-- **GTK 3 and AppIndicator** (`python3-gi`, `gir1.2-ayatanaappindicator3-0.1`) for the
-  tray indicator. GNOME also needs the AppIndicator extension to host it; without a
+- **`xprop`** (`x11-utils`) on X11, used to detect the focused window so terminals
+  get Ctrl+Shift+V; without it every window gets Ctrl+V
+- **GTK 3 and AppIndicator** (`python3-gi`, `gir1.2-gtk-3.0`,
+  `gir1.2-ayatanaappindicator3-0.1`) for the tray indicator and the X11 clipboard
+  owner. GNOME also needs the AppIndicator extension to host it; without a
   host the tray logs why it is not showing and retries
 - **systemd** (the daemon and the tray install as `systemd --user` services)
 
@@ -63,11 +66,11 @@ supported version).
 ```bash
 # system dependencies
 sudo apt install pulseaudio-utils python3-evdev python3-pip ydotool \
-  python3-gi gir1.2-ayatanaappindicator3-0.1
+  python3-gi gir1.2-gtk-3.0 gir1.2-ayatanaappindicator3-0.1
 # the clipboard backend used for insertion: wl-clipboard on Wayland,
-# xclip on X11
+# xclip on X11; xprop (x11-utils) detects X11 terminals
 sudo apt install wl-clipboard
-sudo apt install xclip
+sudo apt install xclip x11-utils
 
 # Python packages (default: sensevoice via funasr)
 python3 -m pip install --user torch torchaudio \
@@ -86,7 +89,7 @@ python3 -m pip install --user -e .
 sudo usermod -a -G input $USER
 # log out and back in
 
-# ydotool daemon
+# ydotool 1.x daemon; Ubuntu/Debian's ydotool 0.1.x works without it
 systemctl --user enable --now ydotool.service
 ```
 
@@ -127,16 +130,30 @@ so the focused application receives one paste instead of a keystroke stream. The
 clipboard backend follows the session type: `wl-copy`/`wl-paste` on Wayland and
 `xclip` on X11, so an X11 session uses `xclip` even when wl-clipboard is installed,
 and a Wayland session never picks `xclip`. A session type that is neither Wayland
-nor X11 uses the Wayland backend. `ydotool` sends Ctrl+V;
-`wtype` sends the chord only when `ydotool` is absent.
+nor X11 uses the Wayland backend. `ydotool` sends the chord; `wtype` sends it only
+when `ydotool` is absent.
 
-A terminal window needs Ctrl+Shift+V, so the chord asks the compositor what the
-focused window is: `hyprctl` first and `swaymsg` second. A recognised terminal
-gets Ctrl+Shift+V; every other window gets Ctrl+V. The query is best effort and
-bounded by a short timeout, so a missing tool, a failed or slow answer or output
-that cannot be parsed all fall back to Ctrl+V without an error. GNOME and KDE
-expose no focused-window query, so sessions running them always get Ctrl+V, and
-dictating into a terminal there needs a manual paste.
+A regular terminal window needs Ctrl+Shift+V, so the chord asks the desktop what
+the focused window is: `hyprctl`, then `swaymsg`, then on X11 `xprop`
+(`_NET_ACTIVE_WINDOW` and `WM_CLASS`). A recognised terminal gets Ctrl+Shift+V;
+every other window gets Ctrl+V, except VS Code's integrated terminal
+(Ctrl+Alt+V, below). The query is best effort and bounded by a short
+timeout, so a missing tool, a failed or slow answer or output that cannot be
+parsed all fall back to Ctrl+V without an error. GNOME and KDE on X11 are
+detected through `xprop`; a Wayland compositor with no IPC query still falls back
+to Ctrl+V.
+
+On X11 the write prefers a short-lived GTK clipboard owner over `xclip -i`, because
+`xclip` answers an `image/png` probe with its stored text; clients such as opencode
+would then treat the transcript as a pasted image. GTK advertises text targets and
+refuses image targets, and `xclip -i` is the fallback.
+
+VS Code's integrated terminal gets Ctrl+Alt+V. `install.sh` creates
+`~/.config/Code/User/keybindings.json` with
+`[{"key": "ctrl+alt+v", "command": "workbench.action.terminal.paste"}]` when VS Code
+is detected and the file is absent; an existing file is left untouched, so add the
+entry manually. Without the binding VS Code falls back to Ctrl+Shift+V, which needs
+the terminal pane focused; Ctrl+Alt+V may conflict with another extension.
 
 Dictating does not cost you your clipboard. The clipboard text you had before
 dictating is restored after the paste lands, but only while the clipboard still
@@ -172,6 +189,16 @@ hotkey=KEY_F12
 # only zh, en, yue, ja, ko — other codes are ignored (auto-detected).
 # With faster-whisper, any ISO 639-1 code works.
 # language=en
+```
+
+The daemon reads evdev without grabbing the keyboard, so the hotkey also reaches the
+focused application and its auto-repeat leaks while held. F12, for example, arrives
+in a terminal as `ESC[24~` and shows up as `~` characters plus a bell. Prefer the
+default combo or a key the focused apps ignore; right Alt works on laptops without
+a right Ctrl:
+
+```ini
+hotkey=KEY_RIGHTALT
 ```
 
 A configuration file written for an older release may still contain keys this version

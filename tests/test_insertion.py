@@ -16,6 +16,7 @@ from whisper_anywhere.insertion import (
     select_insertion,
 )
 from whisper_anywhere.insertion.clipboard import Clipboard, ClipboardContent
+from whisper_anywhere.insertion.focused_window import WindowKind
 
 CHORD_COMMAND: list[str] = ["ydotool", "key", "29:1", "47:1", "47:0", "29:0"]
 WTYPE_CHORD_COMMAND: list[str] = ["wtype", "-M", "ctrl", "-k", "v", "-m", "ctrl"]
@@ -42,6 +43,32 @@ WTYPE_TERMINAL_CHORD_COMMAND: list[str] = [
     "-m",
     "ctrl",
 ]
+LEGACY_CHORD_COMMAND: list[str] = ["ydotool", "key", "ctrl+v"]
+LEGACY_TERMINAL_CHORD_COMMAND: list[str] = ["ydotool", "key", "ctrl+shift+v"]
+VSCODE_CHORD_COMMAND: list[str] = [
+    "ydotool",
+    "key",
+    "29:1",
+    "56:1",
+    "47:1",
+    "47:0",
+    "56:0",
+    "29:0",
+]
+WTYPE_VSCODE_CHORD_COMMAND: list[str] = [
+    "wtype",
+    "-M",
+    "ctrl",
+    "-M",
+    "alt",
+    "-k",
+    "v",
+    "-m",
+    "alt",
+    "-m",
+    "ctrl",
+]
+LEGACY_VSCODE_CHORD_COMMAND: list[str] = ["ydotool", "key", "ctrl+alt+v"]
 
 
 def _which(*available: str):
@@ -91,9 +118,11 @@ class _FakeChord:
         self._fail = fail
         self._on_send = on_send
         self.terminals: list[bool] = []
+        self.vscodes: list[bool] = []
 
-    def send(self, terminal: bool = False) -> None:
+    def send(self, terminal: bool = False, vscode: bool = False) -> None:
         self.terminals.append(terminal)
+        self.vscodes.append(vscode)
         if self._fail:
             raise ChordError("ydotool key failed (exit 1)")
         self.sent += 1
@@ -103,13 +132,21 @@ class _FakeChord:
 
 
 class _FakeFocusedWindow:
-    def __init__(self, terminal: bool) -> None:
-        self._terminal = terminal
+    def __init__(self, terminal: bool, kind: WindowKind | None = None) -> None:
+        self._kind = (
+            kind
+            if kind is not None
+            else (WindowKind.TERMINAL if terminal else WindowKind.OTHER)
+        )
         self.queries: int = 0
 
     def is_terminal(self) -> bool:
         self.queries += 1
-        return self._terminal
+        return self._kind is not WindowKind.OTHER
+
+    def kind(self) -> WindowKind:
+        self.queries += 1
+        return self._kind
 
 
 class _FakePause:
@@ -167,7 +204,7 @@ class TestClipboardInserter:
             "read",
             "write:copied earlier",
         ]
-        assert pause.delays == [0.2]
+        assert pause.delays == [1.0]
 
     def test_changed_clipboard_is_not_overwritten(self) -> None:
         events: list[str] = []
@@ -248,6 +285,23 @@ class TestClipboardInserter:
 
         assert delivered is True
         assert chord.terminals == [True]
+        assert focused_window.queries == 1
+
+    def test_vscode_window_gets_the_vscode_chord(self) -> None:
+        events: list[str] = []
+        clipboard: _FakeClipboard = _FakeClipboard("copied earlier", events=events)
+        chord: _FakeChord = _FakeChord(events=events)
+        focused_window: _FakeFocusedWindow = _FakeFocusedWindow(
+            True, kind=WindowKind.VSCODE
+        )
+
+        delivered = ClipboardInserter(
+            clipboard, chord, focused_window, _FakePause(events)
+        ).insert_text("hello")
+
+        assert delivered is True
+        assert chord.terminals == [True]
+        assert chord.vscodes == [True]
         assert focused_window.queries == 1
 
     def test_non_terminal_window_gets_the_ordinary_chord(self) -> None:
@@ -365,9 +419,25 @@ class TestWaylandClipboard:
             assert call.kwargs["stderr"] is subprocess.DEVNULL
 
 
+GTK_WRITE_PATCH = "whisper_anywhere.insertion.clipboard._write_via_gtk"
+
+
 class TestX11Clipboard:
+    def test_write_prefers_the_gtk_owner(self) -> None:
+        with (
+            patch(GTK_WRITE_PATCH, return_value=True) as via_gtk,
+            patch("subprocess.run") as run,
+        ):
+            X11Clipboard().write("hello")
+
+        via_gtk.assert_called_once_with("hello")
+        run.assert_not_called()
+
     def test_write_pipes_text_to_xclip(self) -> None:
-        with patch("subprocess.run") as run:
+        with (
+            patch(GTK_WRITE_PATCH, return_value=False),
+            patch("subprocess.run") as run,
+        ):
             run.return_value = MagicMock(returncode=0)
             X11Clipboard().write("hello")
 
@@ -376,7 +446,10 @@ class TestX11Clipboard:
         assert call.kwargs["input"] == "hello"
 
     def test_write_does_not_inherit_standard_streams(self) -> None:
-        with patch("subprocess.run") as run:
+        with (
+            patch(GTK_WRITE_PATCH, return_value=False),
+            patch("subprocess.run") as run,
+        ):
             run.return_value = MagicMock(returncode=0)
             X11Clipboard().write("hello")
 
@@ -439,14 +512,20 @@ class TestX11Clipboard:
             assert call.kwargs["stderr"] is subprocess.DEVNULL
 
     def test_write_missing_tool_names_package(self) -> None:
-        with patch("subprocess.run", side_effect=FileNotFoundError):
+        with (
+            patch(GTK_WRITE_PATCH, return_value=False),
+            patch("subprocess.run", side_effect=FileNotFoundError),
+        ):
             with pytest.raises(ClipboardError) as exc:
                 X11Clipboard().write("hello")
 
         assert "sudo apt install xclip" in str(exc.value)
 
     def test_write_failure_raises(self) -> None:
-        with patch("subprocess.run") as run:
+        with (
+            patch(GTK_WRITE_PATCH, return_value=False),
+            patch("subprocess.run") as run,
+        ):
             run.return_value = MagicMock(returncode=1)
             with pytest.raises(ClipboardError):
                 X11Clipboard().write("hello")
@@ -477,6 +556,41 @@ class TestChords:
 
         assert run.call_args.args[0] == TERMINAL_CHORD_COMMAND
 
+    def test_legacy_ydotool_sends_one_ctrl_v(self) -> None:
+        with patch("subprocess.run") as run:
+            run.side_effect = [MagicMock(returncode=1), MagicMock(returncode=0)]
+            YdotoolChord().send()
+
+        assert run.call_args.args[0] == LEGACY_CHORD_COMMAND
+
+    def test_legacy_ydotool_sends_ctrl_shift_v_for_a_terminal(self) -> None:
+        with patch("subprocess.run") as run:
+            run.side_effect = [MagicMock(returncode=1), MagicMock(returncode=0)]
+            YdotoolChord().send(terminal=True)
+
+        assert run.call_args.args[0] == LEGACY_TERMINAL_CHORD_COMMAND
+
+    def test_ydotool_sends_ctrl_alt_v_for_vscode(self) -> None:
+        with patch("subprocess.run") as run:
+            run.return_value = MagicMock(returncode=0)
+            YdotoolChord().send(vscode=True)
+
+        assert run.call_args.args[0] == VSCODE_CHORD_COMMAND
+
+    def test_legacy_ydotool_sends_ctrl_alt_v_for_vscode(self) -> None:
+        with patch("subprocess.run") as run:
+            run.side_effect = [MagicMock(returncode=1), MagicMock(returncode=0)]
+            YdotoolChord().send(vscode=True)
+
+        assert run.call_args.args[0] == LEGACY_VSCODE_CHORD_COMMAND
+
+    def test_wtype_sends_ctrl_alt_v_for_vscode(self) -> None:
+        with patch("subprocess.run") as run:
+            run.return_value = MagicMock(returncode=0)
+            WtypeChord().send(vscode=True)
+
+        assert run.call_args.args[0] == WTYPE_VSCODE_CHORD_COMMAND
+
     def test_wtype_sends_ctrl_shift_v_for_a_terminal(self) -> None:
         with patch("subprocess.run") as run:
             run.return_value = MagicMock(returncode=0)
@@ -493,11 +607,19 @@ class TestChords:
 
     def test_ydotool_failure_points_at_service(self) -> None:
         with patch("subprocess.run") as run:
-            run.return_value = MagicMock(returncode=1)
+            run.side_effect = [MagicMock(returncode=0), MagicMock(returncode=1)]
             with pytest.raises(ChordError) as exc:
                 YdotoolChord().send()
 
         assert "ydotool.service" in str(exc.value)
+
+    def test_legacy_ydotool_failure_points_at_uinput(self) -> None:
+        with patch("subprocess.run") as run:
+            run.side_effect = [MagicMock(returncode=1), MagicMock(returncode=1)]
+            with pytest.raises(ChordError) as exc:
+                YdotoolChord().send()
+
+        assert "/dev/uinput" in str(exc.value)
 
     def test_wtype_failure_raises(self) -> None:
         with patch("subprocess.run") as run:
@@ -543,10 +665,11 @@ class TestSelectInsertion:
         assert commands[-1] == WTYPE_CHORD_COMMAND
 
     def test_clipboard_chord_pastes_into_a_terminal_with_ctrl_shift_v(self) -> None:
-        selection = select_insertion(
-            which=_which("wl-copy", "wl-paste", "ydotool"),
-            session_type="wayland",
-        )
+        with patch.object(YdotoolChord, "_has_version_flag", return_value=True):
+            selection = select_insertion(
+                which=_which("wl-copy", "wl-paste", "ydotool"),
+                session_type="wayland",
+            )
 
         assert isinstance(selection.inserter, ClipboardInserter)
         with patch("subprocess.run") as run:
@@ -616,12 +739,13 @@ class TestSelectInsertion:
         assert "wl-clipboard" in selection.description
 
     def test_x11_restores_the_previous_clipboard_text(self) -> None:
-        selection = select_insertion(
-            which=_which("xclip", "ydotool"), session_type="x11"
-        )
+        with patch.object(YdotoolChord, "_has_version_flag", return_value=True):
+            selection = select_insertion(
+                which=_which("xclip", "ydotool"), session_type="x11"
+            )
 
         assert isinstance(selection.inserter, ClipboardInserter)
-        with patch("subprocess.run") as run:
+        with patch(GTK_WRITE_PATCH, return_value=False), patch("subprocess.run") as run:
             run.side_effect = [
                 MagicMock(returncode=0, stdout="TARGETS\nUTF8_STRING\n"),
                 MagicMock(returncode=0, stdout="previous"),
@@ -655,7 +779,7 @@ class TestSelectInsertion:
         )
 
         assert isinstance(selection.inserter, ClipboardInserter)
-        with patch("subprocess.run") as run:
+        with patch(GTK_WRITE_PATCH, return_value=False), patch("subprocess.run") as run:
             run.side_effect = [
                 MagicMock(returncode=0, stdout="TARGETS\nUTF8_STRING\n"),
                 MagicMock(returncode=0, stdout="previous"),
@@ -680,7 +804,7 @@ class TestSelectInsertion:
         )
 
         assert isinstance(selection.inserter, ClipboardInserter)
-        with patch("subprocess.run") as run:
+        with patch(GTK_WRITE_PATCH, return_value=False), patch("subprocess.run") as run:
             run.side_effect = [
                 MagicMock(returncode=0, stdout="TARGETS\nimage/png\n"),
                 MagicMock(returncode=0),

@@ -56,3 +56,16 @@ Rules:
   insertion per dictation.
 - **Leaving the transcript on the clipboard always.** Destroys the user's clipboard
   for every dictation.
+
+## Update (2026-12-11)
+
+The clipboard-and-chord decision stands. Implementation refinements since then:
+
+- On X11, writing the transcript prefers a short-lived GTK clipboard owner, so the
+  selection advertises text targets and refuses `image/png`; `xclip -i` is the
+  fallback.
+- Focused-window detection adds an X11 `xprop` fallback after `hyprctl`/`swaymsg`,
+  so GNOME and KDE on X11 get Ctrl+Shift+V in a terminal.
+- VS Code's integrated terminal gets Ctrl+Alt+V, backed by a user keybinding that
+  `install.sh` creates when VS Code is detected and the file is absent; an existing
+  file is left untouched. Without it, VS Code falls back to Ctrl+Shift+V.
